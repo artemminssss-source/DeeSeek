@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import re
@@ -19,8 +20,8 @@ from aiogram.types import (
     Message,
 )
 
-# DeeSeek | minimal edition + video tutorial
-# Оставлено: .mute / .unmute (бизнес-чаты), профиль, проверка подписки, видео-туториал.
+# DeeSeek | minimal edition + video tutorial + .spam
+# Команды в бизнес-чатах: .mute / .unmute / .spam
 # Python 3.10+ | aiogram 3.7+
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "9089312189:AAHZN55e-ENuWntdMnX_NX6plEF-iHy2gKw").strip()
@@ -30,27 +31,26 @@ CHANNEL_USERNAME = "DeeSeek_sex"
 CHANNEL_URL = "https://t.me/DeeSeek_sex"
 BRAND = "DeeSeek"
 DB_PATH = os.getenv("DB_PATH", "deeseek.sqlite3")
-# Видео туториала хранится рядом с bot.py; имя можно изменить через переменную VIDEO_TUTOR_FILE.
 VIDEO_TUTOR_FILE = os.getenv("VIDEO_TUTOR_FILE", "video_tutorial.mp4").strip()
-
-# Токены сторонних API сохранены (сейчас не используются).
 COINGECKO_API_KEY = os.getenv("COINGECKO_API_KEY", "CG-3syW5sxpcw9QD7c6SVMoQHL2").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "AQ.Ab8RN6Lg-dgmIhO8LFb_dSfjTCtziZPZjkZPVemAYPiqMcJT8w").strip()
+
+# Лимит сообщений за один .spam (защита от flood-бана Telegram)
+SPAM_MAX_MESSAGES = 100
+SPAM_DELAY = 0.35  # секунды между сообщениями
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 log = logging.getLogger("deeseek")
 
 if not BOT_TOKEN:
-    raise RuntimeError("Не задан BOT_TOKEN. Добавь BOT_TOKEN в Variables на Wispbyte.")
+    raise RuntimeError("Не задан BOT_TOKEN.")
 
 bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 
-# ── Цветные кнопки (Bot API 9.4 / aiogram 3.28+) ────────────────────────
+# ── Цветные кнопки ──────────────────────────────────────────────────────
 _INLINE_BTN_FIELDS = getattr(InlineKeyboardButton, "model_fields", None) or getattr(InlineKeyboardButton, "__fields__", {})
 _INLINE_BTN_HAS_STYLE = "style" in _INLINE_BTN_FIELDS
-if not _INLINE_BTN_HAS_STYLE:
-    log.warning("Ваша версия aiogram не поддерживает color style в InlineKeyboardButton — кнопки будут обычными.")
 
 
 def _make_btn(text: str, callback_data: str, style: Optional[str] = None) -> InlineKeyboardButton:
@@ -89,13 +89,11 @@ DB.executescript(
         access_granted INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL DEFAULT 0
     );
-
     CREATE TABLE IF NOT EXISTS business_owners (
         connection_id TEXT PRIMARY KEY,
         owner_id INTEGER NOT NULL,
         is_enabled INTEGER NOT NULL DEFAULT 1
     );
-
     CREATE TABLE IF NOT EXISTS business_mutes (
         connection_id TEXT NOT NULL,
         chat_id INTEGER NOT NULL,
@@ -261,13 +259,11 @@ async def cb_profile(call: CallbackQuery):
 @dp.callback_query(F.data == "video_tutorial")
 async def cb_video_tutorial(call: CallbackQuery):
     await call.answer()
-    # Относительный путь считается от папки, где находится сам bot.py.
     video_path = (
         VIDEO_TUTOR_FILE
         if os.path.isabs(VIDEO_TUTOR_FILE)
         else os.path.join(os.path.dirname(os.path.abspath(__file__)), VIDEO_TUTOR_FILE)
     )
-
     if not os.path.isfile(video_path):
         await bot.send_message(
             call.from_user.id,
@@ -276,7 +272,6 @@ async def cb_video_tutorial(call: CallbackQuery):
         )
         log.warning("Video tutorial file not found: %s", video_path)
         return
-
     try:
         await bot.send_video(
             chat_id=call.from_user.id,
@@ -301,7 +296,7 @@ async def cb_home(call: CallbackQuery):
     await call.answer()
 
 
-# ── Бизнес-чаты: .mute / .unmute ────────────────────────────────────────
+# ── Бизнес-чаты: .mute / .unmute / .spam ────────────────────────────────
 def business_owner_id(connection_id: str) -> Optional[int]:
     row = DB.execute(
         "SELECT owner_id, is_enabled FROM business_owners WHERE connection_id=?",
@@ -394,7 +389,6 @@ async def business_delete(message: Message) -> bool:
 
 
 def resolve_target(message: Message, args: str) -> tuple[Optional[int], Optional[str], str]:
-    """Возвращает (user_id, отображаемое имя, остаток строки)."""
     if message.reply_to_message and message.reply_to_message.from_user:
         sender = message.reply_to_message.from_user
         name = " ".join(x for x in (sender.first_name, sender.last_name) if x).strip() or str(sender.id)
@@ -486,6 +480,60 @@ async def do_unmute(message: Message, args: str) -> None:
     await business_delete(message)
 
 
+async def do_spam(message: Message, args: str) -> None:
+    """
+    .spam N текст            — отправить текст N раз
+    .spam N (ответом)        — повторить то сообщение N раз
+    .spam текст              — 5 раз по умолчанию
+    """
+    text = args.strip()
+    if not text:
+        await business_send(
+            message,
+            "❌ <b>Использование</b>\n"
+            "<code>.spam N текст</code>\n"
+            "<code>.spam N</code> (ответом на сообщение)\n"
+            "<code>.spam текст</code> — 5 раз по умолчанию",
+        )
+        return
+
+    count = 5
+    body = text
+    first, _, rest = text.partition(" ")
+    if first.isdigit():
+        count = int(first)
+        body = rest.strip()
+
+    reply = message.reply_to_message
+    if not body:
+        if reply:
+            body = reply.text or reply.caption or ""
+        if not body:
+            await business_send(message, "❌ Нет текста для спама.")
+            return
+
+    if count < 1:
+        await business_send(message, "❌ Количество должно быть больше нуля.")
+        return
+    if count > SPAM_MAX_MESSAGES:
+        count = SPAM_MAX_MESSAGES
+        await business_send(message, f"⚠️ Лимит: не больше {SPAM_MAX_MESSAGES} сообщений за раз.")
+
+    for _ in range(count):
+        try:
+            await bot.send_message(
+                chat_id=message.chat.id,
+                text=body,
+                business_connection_id=message.business_connection_id,
+            )
+        except TelegramAPIError as exc:
+            log.warning("spam send failed: %s", exc)
+            break
+        await asyncio.sleep(SPAM_DELAY)
+
+    await business_delete(message)
+
+
 def active_mute(connection_id: str, chat_id: int, user_id: int) -> Optional[sqlite3.Row]:
     row = DB.execute(
         "SELECT until_ts FROM business_mutes WHERE connection_id=? AND chat_id=? AND user_id=?",
@@ -527,12 +575,16 @@ async def business_text_router(message: Message):
     is_moderator = owner_id is None or (sender is not None and sender.id == owner_id)
 
     command, args = split_command(message.text or "")
-    if is_moderator and command == ".mute":
-        await do_mute(message, args)
-        return
-    if is_moderator and command == ".unmute":
-        await do_unmute(message, args)
-        return
+    if is_moderator:
+        if command == ".mute":
+            await do_mute(message, args)
+            return
+        if command == ".unmute":
+            await do_unmute(message, args)
+            return
+        if command == ".spam":
+            await do_spam(message, args)
+            return
 
     await enforce_mute(message)
 
@@ -559,8 +611,6 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    import asyncio
-
     try:
         asyncio.run(main())
     except (KeyboardInterrupt, SystemExit):
