@@ -39,7 +39,7 @@ from aiogram.types import (
 # DeeSeek | Telegram bot with store features
 # Python 3.10+ | aiogram 3.28+
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "9089312189:AAHZN55e-ENuWntdMnX_NX6plEF-iHy2gKw").strip()
+BOT_TOKEN = os.getenv("BOT_TOKEN", "9289430382:AAF0aP9aKREMX628EQeHgZii1O1D3VKNBEM").strip()
 OWNER_ID = int(os.getenv("OWNER_ID", "8640373249"))
 OWNER_USERNAME = "sosixuyeblan67"
 CHANNEL_USERNAME = "DeeSeek_sex"
