@@ -23,7 +23,7 @@ from aiogram.types import (
 # Оставлено: .mute / .unmute (бизнес-чаты), профиль, проверка подписки, видео-туториал.
 # Python 3.10+ | aiogram 3.7+
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "8834388935:AAFDPfPhUYV76bBeEqJlTxl9ydmh_unC1Vo").strip()
+BOT_TOKEN = os.getenv("BOT_TOKEN", "9089312189:AAHZN55e-ENuWntdMnX_NX6plEF-iHy2gKw").strip()
 OWNER_ID = int(os.getenv("OWNER_ID", "8640373249"))
 OWNER_USERNAME = "sosixuyeblan67"
 CHANNEL_USERNAME = "DeeSeek_sex"
